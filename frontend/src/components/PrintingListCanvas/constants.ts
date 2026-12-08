@@ -19,15 +19,12 @@ export const DEBUG_PHYSICS_WIREFRAME = false;
 export const PHYSICS_BORDER_PADDING_PX = 0;
 
 export const GRAVITY_ACCEL = 20;
-// "Push to edges" holds each model in its slot on the plate edge with a damped spring
-// (acceleration per unit of distance, and per unit of speed). Models that don't fit around
-// the edges are pushed outward at the capped acceleration.
-export const EDGE_SPRING = 4;
-export const EDGE_DAMPING = 2.5;
-export const EDGE_MAX_ACCEL = GRAVITY_ACCEL * 0.4;
 // How far a model's top can poke above the plate and still count as on it, so the top
 // edge holds a model resting against it.
 export const PLATE_ENTRY_TOLERANCE_PX = 5;
+// Models that don't fit round the plate edge start around its centre, at free spots
+// searched for on a grid this fine.
+export const PACK_STEP_PX = 4 * PX_PER_MM;
 // Models that join the plate at its centre while pushing to edges wait for the middle to
 // clear; one still waiting after this many frames is parked above the plate instead.
 export const CENTRE_RELEASE_MAX_WAIT_FRAMES = 120;

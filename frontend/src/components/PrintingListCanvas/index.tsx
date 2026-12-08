@@ -28,9 +28,7 @@ import {
   SHOW_LABELS_LOCALSTORAGE_KEY,
   PUSH_TO_EDGES_LOCALSTORAGE_KEY,
   GRAVITY_ACCEL,
-  EDGE_SPRING,
-  EDGE_DAMPING,
-  EDGE_MAX_ACCEL,
+  PACK_STEP_PX,
   PLATE_ENTRY_TOLERANCE_PX,
   CENTRE_RELEASE_MAX_WAIT_FRAMES,
   CAT_WALL,
@@ -39,7 +37,7 @@ import {
   toPhysics,
   toPixels,
 } from './constants';
-import type { SavedLayout, Entry, Props, Vec2Like } from './types';
+import type { SavedLayout, Entry, Props } from './types';
 import { getModelFootprintMetrics } from './hullHelpers';
 import {
   bottomEdgeSpawnPoints,
@@ -48,8 +46,15 @@ import {
   edgeSpawnPoints,
   getIncrementalSpawnX,
 } from './spawnStrategy';
-import { createModelBody, fixtureBounds, isSpotClear, queryPointPx } from './physicsWorld';
-import { awayFromCentre, edgeTargets, halfAround } from './edgeLayout';
+import {
+  createModelBody,
+  fixtureBounds,
+  isSpotClear,
+  packItemOf,
+  queryPointPx,
+} from './physicsWorld';
+import { packAroundCentre } from './packLayout';
+import { towardNearestEdge } from './edgeLayout';
 import {
   computeOverlapping,
   isOutOfBounds,
@@ -195,7 +200,6 @@ export default function PrintingListCanvas({
   const prevItemsRef = useRef<Record<string, number>>({});
   const saveLayoutRef = useRef<(() => void) | null>(null);
   const resumeSimulationRef = useRef<(() => void) | null>(null);
-  const respreadEdgesRef = useRef<(() => void) | null>(null);
   const displayScaleRef = useRef(canvasScale);
   const redrawStaticsRef = useRef<((sc: number) => void) | null>(null);
   // Always-current mirrors updated every render
@@ -438,12 +442,7 @@ export default function PrintingListCanvas({
       pausedRef.current = false;
       notifyLayoutCleanRef.current?.(false);
       settleFrames = 0;
-      edgeSlots = null;
-      placedByHand.clear();
       for (const b of dynamicBodies) b.setAwake(true);
-    };
-    respreadEdgesRef.current = () => {
-      edgeSlots = null;
     };
 
     // ── Push to edges ──────────────────────────────────────────────────────
@@ -457,13 +456,6 @@ export default function PrintingListCanvas({
       );
     }
 
-    // Each model on the plate has a slot on the plate edge (see edgeTargets; null when the
-    // edges are full), reassigned when the setting is turned on, a model arrives on the
-    // plate, or one is removed. A model the user has dragged stays where it was dropped: it
-    // has no slot and is never moved for them.
-    let edgeSlots: Map<Body, Vec2Like | null> | null = null;
-    const placedByHand = new Set<Body>();
-
     world.on('pre-solve', (contact) => {
       const a = contact.getFixtureA().getBody();
       const b = contact.getFixtureB().getBody();
@@ -471,69 +463,56 @@ export default function PrintingListCanvas({
       if (!pushToEdgesRef.current || !isOnPlate(a === wallTop ? b : a)) contact.setEnabled(false);
     });
 
-    function assignEdgeSlots(onPlate: Body[]) {
-      const placed = onPlate.flatMap((body) => {
-        const border = fixtureBounds(body, CAT_BORDER);
-        const object = fixtureBounds(body, CAT_OBJECT) ?? border;
-        return border && object ? [{ body, border, object }] : [];
+    // Models off the plate (parked above it) are brought onto it around the centre, clear of
+    // the others where there's room, to be pulled out to an edge from there.
+    function bringOntoPlate() {
+      const offPlate = entries
+        .map((e) => e.body)
+        .filter((b) => b.isActive() && b.isDynamic() && !isOnPlate(b));
+      if (offPlate.length === 0) return;
+      const obstacles = entries.flatMap(({ body }) => {
+        const item =
+          body.isActive() && !offPlate.includes(body) && isOnPlate(body) ? packItemOf(body) : null;
+        return item ? [item] : [];
       });
-      const targets = edgeTargets(
-        placed.map(({ border, object }) => {
-          const around = halfAround(border.centre, object);
-          return {
-            centre: border.centre,
-            half: border.half,
-            spacingHalf: {
-              x: Math.max(border.half.x, around.x),
-              y: Math.max(border.half.y, around.y),
-            },
-          };
-        }),
+      const spots = packAroundCentre(
+        offPlate.map((body) => packItemOf(body)!),
         canvasWidthPhys,
         canvasHeightPhys,
+        toPhysics(PACK_STEP_PX),
+        obstacles,
       );
-      edgeSlots = new Map(placed.map(({ body }, i) => [body, targets[i]]));
-      for (const { body } of placed) body.setAwake(true);
+      offPlate.forEach((body, i) => {
+        const border = fixtureBounds(body, CAT_BORDER);
+        if (!border) return;
+        const spot = spots[i] ?? { x: canvasWidthPhys / 2, y: canvasHeightPhys / 2 };
+        const pos = body.getPosition();
+        body.setPosition(Vec2(spot.x + pos.x - border.centre.x, spot.y + pos.y - border.centre.y));
+        body.setLinearVelocity(Vec2(0, 0));
+        body.setAngularVelocity(0);
+        body.setAwake(true);
+      });
     }
 
-    // Models on the plate are pulled toward their edge slot; when the edges are full, the
-    // rest are pushed gently outward to pack in behind them and keep the centre clear.
+    // Like gravity, but each model falls toward whichever plate edge is nearest to it.
     function applyEdgeForces() {
-      const needSlots = entries
-        .map((e) => e.body)
-        .filter((b) => b.isActive() && b.isDynamic() && !placedByHand.has(b) && isOnPlate(b));
-      if (!edgeSlots || needSlots.some((b) => !edgeSlots!.has(b))) assignEdgeSlots(needSlots);
-
-      for (const body of needSlots) {
-        const target = edgeSlots?.get(body);
+      bringOntoPlate();
+      for (const { body } of entries) {
+        if (!body.isActive() || !body.isDynamic()) continue;
         const bounds = fixtureBounds(body, CAT_BORDER);
         if (!bounds) continue;
-        const v = body.getLinearVelocity();
-        let ax: number;
-        let ay: number;
-        if (target) {
-          ax = EDGE_SPRING * (target.x - bounds.centre.x) - EDGE_DAMPING * v.x;
-          ay = EDGE_SPRING * (target.y - bounds.centre.y) - EDGE_DAMPING * v.y;
-        } else {
-          const dir = awayFromCentre(bounds.centre, canvasWidthPhys, canvasHeightPhys);
-          ax = EDGE_MAX_ACCEL * dir.x - EDGE_DAMPING * v.x;
-          ay = EDGE_MAX_ACCEL * dir.y - EDGE_DAMPING * v.y;
-        }
-        const accel = Math.hypot(ax, ay);
-        if (accel > EDGE_MAX_ACCEL) {
-          ax *= EDGE_MAX_ACCEL / accel;
-          ay *= EDGE_MAX_ACCEL / accel;
-        }
+        const dir = towardNearestEdge(bounds, canvasWidthPhys, canvasHeightPhys);
         const mass = body.getMass();
-        body.applyForceToCenter(Vec2(ax * mass, ay * mass), true);
-        // Damp spin too, so a model pressed against its neighbours doesn't rock in place.
-        body.applyTorque(-EDGE_DAMPING * body.getAngularVelocity() * body.getInertia(), true);
+        body.applyForceToCenter(
+          Vec2(GRAVITY_ACCEL * dir.x * mass, GRAVITY_ACCEL * dir.y * mass),
+          true,
+        );
       }
     }
 
     // Brings the next waiting model onto the plate at the centre once the spot is clear. One
-    // that waits too long finds the plate full and is parked above it instead, stacked
-    // upward from the plate's top edge.
+    // that waits too long is parked above the plate, stacked upward from its top edge, until
+    // pushing to edges finds it a spot around the centre.
     let waitFrames = 0;
     let overflowBottom = 0;
     function releaseWaiting() {
@@ -638,7 +617,6 @@ export default function PrintingListCanvas({
       if (hit) {
         const pos = hit.getPosition();
         drag = { body: hit, ox: x - toPixels(pos.x), oy: worldY - toPixels(pos.y) };
-        placedByHand.add(hit);
         hit.setType('kinematic');
         hit.setLinearVelocity(Vec2(0, 0));
         hit.setAngularVelocity(0);
@@ -736,7 +714,6 @@ export default function PrintingListCanvas({
       modelColorRef.current = new Map();
       saveLayoutRef.current = null;
       resumeSimulationRef.current = null;
-      respreadEdgesRef.current = null;
       redrawStaticsRef.current = null;
       app.destroy(true, { children: true, texture: true, baseTexture: true });
       // planck world is GC'd when ref is released - no explicit clear needed
@@ -877,8 +854,6 @@ export default function PrintingListCanvas({
           if (eIdx >= 0) entriesRef.current.splice(eIdx, 1);
         }
         if (pushToEdgesRef.current) {
-          // Re-spread the remaining models around the edges.
-          respreadEdgesRef.current?.();
           pausedRef.current = false;
           notifyLayoutCleanRef.current?.(false);
         }

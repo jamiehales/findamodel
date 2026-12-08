@@ -2,6 +2,7 @@ import { World, Vec2, Polygon, Box, Settings, AABB, Transform } from 'planck';
 import type { Body } from 'planck';
 import { CAT_OBJECT, CAT_BORDER, CAT_WALL, BODY_MARGIN_PX, toPhysics } from './constants';
 import type { Vec2Like } from './types';
+import type { PackItem } from './packLayout';
 import type { Model } from '../../lib/api';
 import {
   getRectLocalVerts,
@@ -166,6 +167,28 @@ export function fixtureBounds(
     centre: { x: (lower.x + upper.x) / 2, y: (lower.y + upper.y) / 2 },
     half: { x: (upper.x - lower.x) / 2, y: (upper.y - lower.y) / 2 },
   };
+}
+
+/**
+ * The body as a packing item (physics units): its border footprint, and its object
+ * fixtures' outlines at its current pose relative to the footprint's centre. Null when it
+ * has no border fixture.
+ */
+export function packItemOf(body: Body): PackItem | null {
+  const border = fixtureBounds(body, CAT_BORDER);
+  if (!border) return null;
+  const pieces: Vec2Like[][] = [];
+  for (let f = body.getFixtureList(); f; f = f.getNext()) {
+    if (f.getFilterCategoryBits() !== CAT_OBJECT) continue;
+    const poly = f.getShape() as Polygon;
+    pieces.push(
+      poly.m_vertices.map((v) => {
+        const w = body.getWorldPoint(v);
+        return { x: w.x - border.centre.x, y: w.y - border.centre.y };
+      }),
+    );
+  }
+  return { centre: border.centre, half: border.half, pieces };
 }
 
 /**

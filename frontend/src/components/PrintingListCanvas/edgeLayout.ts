@@ -30,15 +30,21 @@ export function perimeterParam(p: Vec2Like, width: number, height: number): numb
 }
 
 /**
- * Unit direction from the plate centre toward its nearest edge, with offsets scaled by the
- * plate's half extents. Points down at the exact centre.
+ * Unit direction from a footprint toward the plate edge nearest to it, measured from the
+ * footprint's sides. Down when it is as near the bottom as any other edge.
  */
-export function awayFromCentre(p: Vec2Like, width: number, height: number): Vec2Like {
-  const dx = (p.x - width / 2) / (width / 2);
-  const dy = (p.y - height / 2) / (height / 2);
-  const length = Math.hypot(dx, dy);
-  if (length < 1e-6) return { x: 0, y: 1 };
-  return { x: dx / length, y: dy / length };
+export function towardNearestEdge(
+  box: { centre: Vec2Like; half: Vec2Like },
+  width: number,
+  height: number,
+): Vec2Like {
+  const gaps: Array<[number, Vec2Like]> = [
+    [height - box.centre.y - box.half.y, { x: 0, y: 1 }],
+    [box.centre.x - box.half.x, { x: -1, y: 0 }],
+    [width - box.centre.x - box.half.x, { x: 1, y: 0 }],
+    [box.centre.y - box.half.y, { x: 0, y: -1 }],
+  ];
+  return gaps.reduce((best, gap) => (gap[0] < best[0] ? gap : best))[1];
 }
 
 /**
