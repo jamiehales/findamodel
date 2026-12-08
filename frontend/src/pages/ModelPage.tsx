@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ChevronDown, ChevronLeft, Download, RefreshCw } from 'lucide-react';
 import {
   Button,
@@ -49,10 +49,22 @@ function filterHref(key: string, value: string): string {
   return `/?${new URLSearchParams({ [key]: value }).toString()}`;
 }
 
+// Goes back like the browser's back button, returning to the search as it was left, unless
+// the model page was opened directly, when it goes to the models list.
 function BackLink() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const cameFromApp = location.key !== 'default';
   return (
     <Button asChild variant="ghost" size="sm" className={styles.back}>
-      <Link to="/">
+      <Link
+        to="/"
+        onClick={(e) => {
+          if (!cameFromApp || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+          e.preventDefault();
+          navigate(-1);
+        }}
+      >
         <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
         Models
       </Link>

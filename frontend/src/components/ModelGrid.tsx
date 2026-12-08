@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { useModels, useQueryModels } from '../lib/queries';
 import type { ModelFilter, ModelSort } from '../lib/api';
 import ModelCard from './ModelCard';
@@ -13,6 +13,9 @@ interface Props {
   filter?: ModelFilter;
   modelName?: string;
   sort?: ModelSort;
+  /** Page of results shown, from 1. */
+  page?: number;
+  onPageChange?: (page: number) => void;
   /** Reports the total match count, for the result count beside the search. */
   onTotalChange?: (total: number | null) => void;
 }
@@ -21,20 +24,19 @@ function FilteredGrid({
   filter,
   modelName,
   sort,
+  page,
+  onPageChange,
   onTotalChange,
 }: {
   filter: ModelFilter;
   modelName?: string;
   sort?: ModelSort;
+  page: number;
+  onPageChange: (page: number) => void;
   onTotalChange?: (total: number | null) => void;
 }) {
-  const [page, setPage] = useState(1);
   const offset = (page - 1) * PAGE_SIZE;
   const { data, isPending, isError } = useQueryModels(filter, PAGE_SIZE, offset, modelName, sort);
-
-  useEffect(() => {
-    setPage(1);
-  }, [filter, modelName, sort]);
 
   useEffect(() => {
     onTotalChange?.(data ? data.totalCount : null);
@@ -54,7 +56,7 @@ function FilteredGrid({
           <ModelCard key={model.id} model={model} href={`/model/${encodeURIComponent(model.id)}`} />
         ))}
       </CardGrid>
-      <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+      <Pagination page={page} totalPages={totalPages} onPageChange={onPageChange} />
     </>
   );
 }
@@ -74,13 +76,15 @@ function UnfilteredGrid() {
   );
 }
 
-function ModelGrid({ filter, modelName, sort, onTotalChange }: Props) {
+function ModelGrid({ filter, modelName, sort, page = 1, onPageChange, onTotalChange }: Props) {
   if (filter)
     return (
       <FilteredGrid
         filter={filter}
         modelName={modelName}
         sort={sort}
+        page={page}
+        onPageChange={(next) => onPageChange?.(next)}
         onTotalChange={onTotalChange}
       />
     );

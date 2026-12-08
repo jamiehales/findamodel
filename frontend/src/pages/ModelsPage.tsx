@@ -91,6 +91,15 @@ function ModelsPage() {
   const sortField = searchParams.get('sort');
   const sortOrder = searchParams.get('order');
   const sort = useMemo(() => toSort(sortField, sortOrder), [sortField, sortOrder]);
+  // The page lives in the URL with the search, so going back to it restores both. Changing
+  // the search, filters or sort drops it, starting again from the first page.
+  const page = Math.max(1, Number.parseInt(searchParams.get('page') ?? '', 10) || 1);
+  const setPage = (next: number) => {
+    const params = new URLSearchParams(searchParams);
+    if (next > 1) params.set('page', String(next));
+    else params.delete('page');
+    setSearchParams(params);
+  };
   const [searchInput, setSearchInput] = useState(filter.search);
   const [total, setTotal] = useState<number | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -243,7 +252,14 @@ function ModelsPage() {
           </div>
         )}
 
-        <ModelGrid filter={filter} modelName={modelName} sort={sort} onTotalChange={setTotal} />
+        <ModelGrid
+          filter={filter}
+          modelName={modelName}
+          sort={sort}
+          page={page}
+          onPageChange={setPage}
+          onTotalChange={setTotal}
+        />
       </main>
 
       {mergedOptions && (
